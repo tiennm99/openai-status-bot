@@ -42,3 +42,21 @@ func TestFormatIncidentUpdateIncludesCoreFields(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatComponentChangesGroupsByTransition(t *testing.T) {
+	message := FormatComponentChanges([]ComponentChange{
+		{Component: openai.Component{Name: "Decisions", Status: "operational"}, PreviousStatus: "degraded_performance"},
+		{Component: openai.Component{Name: "Batch", Status: "major_outage"}, PreviousStatus: "operational"},
+		{Component: openai.Component{Name: "Images", Status: "operational"}, PreviousStatus: "degraded_performance"},
+	})
+
+	if got := strings.Count(message, "<code>Degraded Performance</code> -&gt; <code>Operational</code>"); got != 1 {
+		t.Fatalf("shared transition rendered %d times, want once: %s", got, message)
+	}
+	if !strings.Contains(message, "updates (3)") || !strings.Contains(message, "• <b>Images</b>") {
+		t.Fatalf("message missing count or grouped component: %s", message)
+	}
+	if strings.Index(message, "Images") > strings.Index(message, "Batch") {
+		t.Fatalf("Images should be grouped under the first transition: %s", message)
+	}
+}

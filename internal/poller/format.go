@@ -17,6 +17,39 @@ func FormatComponentChange(component openai.Component, previousStatus string, du
 	)
 }
 
+// ComponentChange is one component's status transition within a poll.
+type ComponentChange struct {
+	Component      openai.Component
+	PreviousStatus string
+	Duplicate      bool
+}
+
+// FormatComponentChanges renders several component changes as one message,
+// grouping components that share the same status transition.
+func FormatComponentChanges(changes []ComponentChange) string {
+	type transition struct{ from, to string }
+	order := make([]transition, 0, len(changes))
+	names := map[transition][]string{}
+	for _, change := range changes {
+		key := transition{StatusLabel(change.PreviousStatus), StatusLabel(change.Component.Status)}
+		if _, ok := names[key]; !ok {
+			order = append(order, key)
+		}
+		names[key] = append(names[key], ComponentLabel(change.Component, change.Duplicate))
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "<b>OpenAI component updates (%d)</b>\n", len(changes))
+	for _, key := range order {
+		fmt.Fprintf(&b, "\nStatus: <code>%s</code> -&gt; <code>%s</code>\n", escape(key.from), escape(key.to))
+		for _, name := range names[key] {
+			fmt.Fprintf(&b, "• <b>%s</b>\n", escape(name))
+		}
+	}
+	b.WriteString("\n<a href=\"https://status.openai.com/\">View full status page</a>")
+	return b.String()
+}
+
 func FormatIncidentUpdate(incident openai.Incident, update openai.IncidentUpdate) string {
 	body := strings.TrimSpace(update.Body)
 	if body == "" {

@@ -203,13 +203,9 @@ func TestCheckOnceContinuesFanOutAfterRetryableSendFailures(t *testing.T) {
 	store := newFakePollerStore()
 	store.initialized = true
 	store.componentStatuses["c1"] = "operational"
-	store.componentStatuses["c2"] = "operational"
 	store.subscribers = []mongostore.Subscriber{mongostore.NewSubscriber(1, nil), mongostore.NewSubscriber(2, nil)}
 	notifier := &fakeNotifier{errors: map[string]error{"1": errors.New("rate limit")}}
-	runner := NewRunner(fakeStatusClient{summary: openai.Summary{Components: []openai.Component{
-		{ID: "c1", Name: "API", Status: "degraded_performance", UpdatedAt: "2026-01-01T00:00:00Z"},
-		{ID: "c2", Name: "ChatGPT", Status: "partial_outage", UpdatedAt: "2026-01-01T00:01:00Z"},
-	}}}, store, notifier, time.Minute, slog.Default())
+	runner := NewRunner(fakeStatusClient{summary: summaryWithComponent("c1", "API", "degraded_performance"), incidents: laterIncident()}, store, notifier, time.Minute, slog.Default())
 
 	if err := runner.CheckOnce(context.Background()); err == nil {
 		t.Fatal("expected retryable send error")
@@ -268,13 +264,9 @@ func TestCheckOnceSkipsLaterEventsForSubscriberAfterRetryableFailure(t *testing.
 	store := newFakePollerStore()
 	store.initialized = true
 	store.componentStatuses["c1"] = "operational"
-	store.componentStatuses["c2"] = "operational"
 	store.subscribers = []mongostore.Subscriber{mongostore.NewSubscriber(1, nil), mongostore.NewSubscriber(2, nil)}
 	notifier := &fakeNotifier{errorQueue: map[string][]error{"1": {errors.New("rate limit")}}}
-	runner := NewRunner(fakeStatusClient{summary: openai.Summary{Components: []openai.Component{
-		{ID: "c1", Name: "API", Status: "degraded_performance", UpdatedAt: "2026-01-01T00:00:00Z"},
-		{ID: "c2", Name: "ChatGPT", Status: "partial_outage", UpdatedAt: "2026-01-01T00:01:00Z"},
-	}}}, store, notifier, time.Minute, slog.Default())
+	runner := NewRunner(fakeStatusClient{summary: summaryWithComponent("c1", "API", "degraded_performance"), incidents: laterIncident()}, store, notifier, time.Minute, slog.Default())
 
 	if err := runner.CheckOnce(context.Background()); err == nil {
 		t.Fatal("expected retryable send error")
@@ -423,29 +415,84 @@ func TestCheckOnceCheckpointsDeliveredEventWhenSiblingEventFails(t *testing.T) {
 	store := newFakePollerStore()
 	store.initialized = true
 	store.componentStatuses["c1"] = "operational"
-	store.componentStatuses["c2"] = "operational"
 	store.subscribers = []mongostore.Subscriber{mongostore.NewSubscriber(1, nil)}
-	// c1 (sorts first) succeeds; c2 fails for the same subscriber.
+	// The component change (sorts first) succeeds; the incident update fails.
 	notifier := &fakeNotifier{errorQueue: map[string][]error{"1": {nil, errors.New("rate limit")}}}
-	runner := NewRunner(fakeStatusClient{summary: openai.Summary{Components: []openai.Component{
-		{ID: "c1", Name: "API", Status: "degraded_performance", UpdatedAt: "2026-01-01T00:00:00Z"},
-		{ID: "c2", Name: "ChatGPT", Status: "partial_outage", UpdatedAt: "2026-01-01T00:01:00Z"},
-	}}}, store, notifier, time.Minute, slog.Default())
+	runner := NewRunner(fakeStatusClient{summary: summaryWithComponent("c1", "API", "degraded_performance"), incidents: laterIncident()}, store, notifier, time.Minute, slog.Default())
 
 	if err := runner.CheckOnce(context.Background()); err == nil {
-		t.Fatal("expected delivery error from c2")
+		t.Fatal("expected delivery error from the incident update")
 	}
 	if got := store.savedComponents["c1"]; got != "degraded_performance" {
 		t.Fatalf("c1 checkpoint = %q, want delivered event checkpointed", got)
 	}
-	if got, ok := store.savedComponents["c2"]; ok {
-		t.Fatalf("c2 checkpoint = %q, want failed event NOT checkpointed", got)
-	}
-	if _, ok := store.pendingComponents["c2"]; !ok {
-		t.Fatal("c2 pending marker should persist for retry")
-	}
 	if _, ok := store.pendingComponents["c1"]; ok {
 		t.Fatal("c1 pending marker should be cleared after delivery")
+	}
+	if len(store.markedVersions) != 0 {
+		t.Fatalf("markedVersions = %v, want failed incident update NOT checkpointed", store.markedVersions)
+	}
+}
+
+func TestCheckOnceBatchesComponentChangesIntoOneMessage(t *testing.T) {
+	store := newFakePollerStore()
+	store.initialized = true
+	for _, id := range []string{"c1", "c2", "c3"} {
+		store.componentStatuses[id] = "degraded_performance"
+	}
+	filtered := mongostore.NewSubscriber(2, nil)
+	filtered.Components = []string{"Images"}
+	store.subscribers = []mongostore.Subscriber{mongostore.NewSubscriber(1, nil), filtered}
+	notifier := &fakeNotifier{}
+	runner := NewRunner(fakeStatusClient{summary: openai.Summary{Components: []openai.Component{
+		{ID: "c1", Name: "Decisions", Status: "operational", UpdatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "c2", Name: "Images", Status: "operational", UpdatedAt: "2026-01-01T00:00:01Z"},
+		{ID: "c3", Name: "Batch", Status: "major_outage", UpdatedAt: "2026-01-01T00:00:02Z"},
+	}}}, store, notifier, time.Minute, slog.Default())
+
+	if err := runner.CheckOnce(context.Background()); err != nil {
+		t.Fatalf("CheckOnce returned error: %v", err)
+	}
+	if got, want := notifier.sends, []string{"1", "2"}; !equalStrings(got, want) {
+		t.Fatalf("sends = %v, want one message per subscriber %v", got, want)
+	}
+	for _, want := range []string{"Decisions", "Images", "Batch", "Major Outage"} {
+		if !strings.Contains(notifier.messages[0], want) {
+			t.Fatalf("batched message missing %q: %s", want, notifier.messages[0])
+		}
+	}
+	if strings.Contains(notifier.messages[1], "Decisions") || !strings.Contains(notifier.messages[1], "Images") {
+		t.Fatalf("filtered subscriber message = %s, want only Images", notifier.messages[1])
+	}
+	for _, id := range []string{"c1", "c2", "c3"} {
+		if _, ok := store.pendingComponents[id]; ok {
+			t.Fatalf("%s pending marker should be cleared after batched delivery", id)
+		}
+	}
+}
+
+func TestMessageChunksSplitsOversizedBatch(t *testing.T) {
+	batch := make([]notificationEvent, 0, 200)
+	pending := make([]int, 0, 200)
+	for i := 0; i < 200; i++ {
+		component := openai.Component{ID: "c", Name: strings.Repeat("x", 40), Status: "operational"}
+		batch = append(batch, notificationEvent{change: &ComponentChange{Component: component, PreviousStatus: "major_outage"}})
+		pending = append(pending, i)
+	}
+
+	chunks := messageChunks(batch, pending)
+	if len(chunks) < 2 {
+		t.Fatalf("chunks = %d, want the batch split", len(chunks))
+	}
+	total := 0
+	for _, chunk := range chunks {
+		if text := batchText(batch, chunk); len(text) > maxMessageLength {
+			t.Fatalf("chunk length = %d, want <= %d", len(text), maxMessageLength)
+		}
+		total += len(chunk)
+	}
+	if total != len(pending) {
+		t.Fatalf("chunked %d events, want %d", total, len(pending))
 	}
 }
 
@@ -497,6 +544,14 @@ func TestCheckOnceDoesNotRemarkSeenIncidentVersion(t *testing.T) {
 	if len(store.markedVersions) != 0 {
 		t.Fatalf("markedVersions = %v, want none", store.markedVersions)
 	}
+}
+
+// laterIncident returns one incident update that sorts after the component
+// changes built by summaryWithComponent.
+func laterIncident() openai.IncidentsResponse {
+	return openai.IncidentsResponse{Incidents: []openai.Incident{{ID: "i1", Name: "incident", Impact: "minor", IncidentUpdates: []openai.IncidentUpdate{
+		{ID: "u1", Status: "investigating", Body: "looking", DisplayAt: "2026-01-01T00:01:00Z"},
+	}}}}
 }
 
 func summaryWithComponent(id, name, status string) openai.Summary {

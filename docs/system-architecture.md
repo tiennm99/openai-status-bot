@@ -19,7 +19,7 @@ MongoDB stores subscribers, subscription settings, polling checkpoints, delivery
    - `GET https://status.openai.com/api/v2/summary.json`
    - `GET https://status.openai.com/api/v2/incidents.json`
 6. Poller compares fetched state with MongoDB checkpoints and builds notification events without mutating checkpoints.
-7. Events are sent to eligible subscribers through the Telegram sender adapter, respecting incident/component preferences and component ID filters.
+7. Events are sent to eligible subscribers through the Telegram sender adapter, respecting incident/component preferences and component ID filters. All component changes detected in one poll go to each subscriber as a single message, grouped by status transition and split only if it would exceed Telegram's length limit; each incident update stays its own message.
 8. Component and incident checkpoints are written only after delivery succeeds or terminal subscriber failures are removed.
 
 ## MongoDB Collections

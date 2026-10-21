@@ -68,6 +68,7 @@ func (r *Runner) collectComponentEvents(ctx context.Context, summary openai.Summ
 			deliveryKey:   pendingEvent.DeliveryKey,
 			sortTime:      pendingEvent.UpdatedAt,
 			text:          FormatComponentChange(component, pendingEvent.PreviousStatus, duplicates[component.Name]),
+			change:        &ComponentChange{Component: component, PreviousStatus: pendingEvent.PreviousStatus, Duplicate: duplicates[component.Name]},
 			checkpoints:   r.resolveComponentCheckpoints(pendingEvent.ComponentID, pendingEvent.Status, pendingEvent.DeliveryKey),
 		})
 	}
@@ -114,6 +115,7 @@ func (r *Runner) collectComponentEvents(ctx context.Context, summary openai.Summ
 			deliveryKey:   deliveryKey,
 			sortTime:      component.UpdatedAt,
 			text:          FormatComponentChange(component, previousStatus, duplicates[component.Name]),
+			change:        &ComponentChange{Component: component, PreviousStatus: previousStatus, Duplicate: duplicates[component.Name]},
 			checkpoints:   r.resolveComponentCheckpoints(component.ID, component.Status, deliveryKey),
 		})
 	}

@@ -50,6 +50,9 @@ type notificationEvent struct {
 	deliveryKey   string
 	sortTime      string
 	text          string
+	// change is set on component events so several of them can be rendered
+	// together in one batched message.
+	change *ComponentChange
 	// checkpoints are the post-delivery store writes for this event. They run
 	// only after the event has fully delivered to every accepting subscriber,
 	// so an unrelated event's delivery failure cannot block them.
@@ -118,20 +121,22 @@ func (r *Runner) CheckOnce(ctx context.Context) error {
 		removedSubscribers := map[string]bool{}
 		failedSubscribers := map[string]bool{}
 		deliveryErr := &deliveryError{}
-		for _, event := range events {
-			failures, err := r.notifySubscribers(ctx, event, subscribers, removedSubscribers, failedSubscribers)
+		for _, batch := range deliveryBatches(events) {
+			failures, err := r.notifySubscribers(ctx, batch, subscribers, removedSubscribers, failedSubscribers)
 			if err != nil {
 				return err
 			}
-			if failures != nil {
-				// Event not fully delivered; defer its checkpoints so it is
-				// re-collected and retried on the next poll. Other events are
-				// unaffected.
-				deliveryErr.addAll(failures)
-				continue
-			}
-			if err := runCheckpoints(ctx, event.checkpoints); err != nil {
-				return err
+			for i, event := range batch {
+				if failures[i] != nil {
+					// Event not fully delivered; defer its checkpoints so it is
+					// re-collected and retried on the next poll. Other events are
+					// unaffected.
+					deliveryErr.addAll(failures[i])
+					continue
+				}
+				if err := runCheckpoints(ctx, event.checkpoints); err != nil {
+					return err
+				}
 			}
 		}
 		if err := runCheckpoints(ctx, baseline); err != nil {
@@ -160,6 +165,27 @@ func (r *Runner) CheckOnce(ctx context.Context) error {
 		r.logger.Info("seeded status baseline")
 	}
 	return nil
+}
+
+// deliveryBatches groups events into the messages a subscriber receives. All
+// component changes from one poll share a single batch, placed where the
+// earliest one sorts, so a wide outage or recovery arrives as one message.
+// Every other event is its own batch.
+func deliveryBatches(events []notificationEvent) [][]notificationEvent {
+	batches := make([][]notificationEvent, 0, len(events))
+	componentBatch := -1
+	for _, event := range events {
+		if event.change == nil {
+			batches = append(batches, []notificationEvent{event})
+			continue
+		}
+		if componentBatch < 0 {
+			componentBatch = len(batches)
+			batches = append(batches, nil)
+		}
+		batches[componentBatch] = append(batches[componentBatch], event)
+	}
+	return batches
 }
 
 func runCheckpoints(ctx context.Context, checkpoints []checkpoint) error {

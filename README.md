@@ -6,7 +6,7 @@ Telegram bot that watches [OpenAI Status](https://status.openai.com/) every minu
 
 - Checks OpenAI status on a configurable interval, default `1m`
 - Notifies subscribers about new incident updates
-- Notifies subscribers when component status changes
+- Notifies subscribers when component status changes, combining all changes from one check into a single message
 - Supports incident-only, component-only, and component-filtered subscriptions
 - Uses MongoDB for subscribers, delivery state, component checkpoints, and seen incident update versions
 - Supports Telegram supergroup topics via `message_thread_id`
